@@ -1,10 +1,13 @@
 using ShiroBot.Model.QQ;
 using ShiroBot.SDK.Abstractions;
 using ShiroBot.SDK.Core;
+
 using ShiroBot.SDK.Models;
 using ShiroBot.SDK.Plugin;
 
-[assembly: ShiroBotApiCompatibility("0.8", "0.8")]
+[assembly: RequiresShiroBotPackage("shirobot.model.qq", MinimumVersion = "0.9.8")]
+
+[assembly: ShiroBotApiCompatibility("0.9.2", "0.9.2")]
 
 namespace ShiroBot.Plugin.VideoPreviewer;
 
@@ -44,7 +47,7 @@ public sealed class VideoPreviewPlugin : PluginBase
                     var previewUrl =  $"https://pv.qwq.lu/?url={videoUrl}";
                     BotLog.Info($"生成视频预览链接: {previewUrl}");
                     var response = await Context.Message.ReplyAsync(message, $"视频预览链接: {previewUrl}");
-                    ScheduleRecallMessage(message.Platform, message.Channel, response);
+                    ScheduleRecallMessage(response.Reference ?? new MessageReference(message.Reference.InstanceId, message.Channel, response.MessageId), response);
                     break;
                 }
                 case FileSegment fileSegment:
@@ -57,13 +60,13 @@ public sealed class VideoPreviewPlugin : PluginBase
                         string.IsNullOrEmpty(fileSegment.ResourceId) ||
                         string.IsNullOrEmpty(qqFile?.FileHash) ||
                         fileApi is null ||
-                        !long.TryParse(message.Sender.Id, out var userId)) return;
+                        string.IsNullOrWhiteSpace(message.Sender.Id)) return;
                     var downloadUrl = await fileApi.GetPrivateFileDownloadUrlAsync(
-                        userId, fileSegment.ResourceId, qqFile.FileHash);
+                        message.Sender.Id, fileSegment.ResourceId, qqFile.FileHash);
                     var previewUrl = $"https://pv.qwq.lu/?url={Uri.EscapeDataString(downloadUrl)}";
                     BotLog.Info($"生成视频预览链接: {previewUrl}");
                     var response = await Context.Message.ReplyAsync(message, $"视频预览链接: {previewUrl}");
-                    ScheduleRecallMessage(message.Platform, message.Channel, response);
+                    ScheduleRecallMessage(response.Reference ?? new MessageReference(message.Reference.InstanceId, message.Channel, response.MessageId), response);
                     break;
                 }
             }
@@ -87,12 +90,12 @@ public sealed class VideoPreviewPlugin : PluginBase
                     if (fileExtension is null || !SupportedVideoExtensions.Contains(fileExtension) ||
                         string.IsNullOrEmpty(fileSegment.ResourceId) ||
                         fileApi is null ||
-                        !long.TryParse(message.Channel.Id, out var groupId)) return;
-                    var downloadUrl = await fileApi.GetGroupFileDownloadUrlAsync(groupId, fileSegment.ResourceId);
+                        message.Channel.Type != ChannelType.Group) return;
+                    var downloadUrl = await fileApi.GetGroupFileDownloadUrlAsync(message.Channel.Id, fileSegment.ResourceId);
                     var previewUrl = $"https://pv.qwq.lu/?url={Uri.EscapeDataString(downloadUrl)}";
                     BotLog.Info($"生成视频预览链接: {previewUrl}");
                     var response =  await Context.Message.ReplyAsync(message, $"视频预览链接: {previewUrl}\n(链接将在2min内撤回)");
-                    ScheduleRecallMessage(message.Platform, message.Channel, response);
+                    ScheduleRecallMessage(response.Reference ?? new MessageReference(message.Reference.InstanceId, message.Channel, response.MessageId), response);
                     break;
                 }
                 case VideoSegment videoSegment:
@@ -104,7 +107,7 @@ public sealed class VideoPreviewPlugin : PluginBase
                     var previewUrl = $"https://pv.qwq.lu/?url={Uri.EscapeDataString(fileUrl)}";
                     BotLog.Info($"生成视频预览链接: {previewUrl}");
                     var response =  await Context.Message.ReplyAsync(message, $"视频预览链接: {previewUrl}\n(链接将在2min内撤回)");
-                    ScheduleRecallMessage(message.Platform, message.Channel, response);
+                    ScheduleRecallMessage(response.Reference ?? new MessageReference(message.Reference.InstanceId, message.Channel, response.MessageId), response);
                     break;
                 }
                 default:
@@ -121,9 +124,9 @@ public sealed class VideoPreviewPlugin : PluginBase
             .FirstOrDefault(file => file.FileId == resourceId);
     }
 
-    private void ScheduleRecallMessage(string platform, Channel channel, SentMessage response)
+    private void ScheduleRecallMessage(MessageReference reference, SentMessage response)
     {
-        var task = ScheduleRecallMessageAsync(platform, channel, response, _unloadCancellation.Token);
+        var task = ScheduleRecallMessageAsync(reference, response, _unloadCancellation.Token);
         lock (_recallTasksLock)
         {
             _recallTasks.Add(task);
@@ -143,8 +146,7 @@ public sealed class VideoPreviewPlugin : PluginBase
     }
 
     private async Task ScheduleRecallMessageAsync(
-        string platform,
-        Channel channel,
+        MessageReference reference,
         SentMessage response,
         CancellationToken cancellationToken,
         int delaySeconds = 100)
@@ -153,9 +155,9 @@ public sealed class VideoPreviewPlugin : PluginBase
         {
             await Task.Delay(TimeSpan.FromSeconds(delaySeconds), cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            using var _ = Context.UsePlatform(platform);
-            BotLog.Info($"撤回会话{channel.Id}的视频预览消息。");
-            await Context.Message.DeleteMessageAsync(channel, response.MessageId);
+            using var _ = Context.UseInstance(reference.InstanceId);
+            BotLog.Info($"撤回会话{reference.Channel.Id}的视频预览消息。");
+            await Context.Message.DeleteMessageAsync(reference);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -163,12 +165,20 @@ public sealed class VideoPreviewPlugin : PluginBase
         }
         catch (Exception e)
         {
-            foreach (var ownerId in Context.OwnerList)
+            foreach (var owner in Context.OwnerList)
             {
-                await Context.Message.SendDirectMessageAsync(
-                    ownerId, $"会话{channel.Id}的消息撤回失败了: {e.Message}");
+                try
+                {
+                    using var ownerScope = Context.UseInstance(owner.InstanceId);
+                    await Context.Message.SendDirectMessageAsync(
+                        owner.UserId, $"会话{reference.Channel.Id}的视频预览消息撤回失败了: {e.Message}");
+                }
+                catch (Exception notificationError)
+                {
+                    BotLog.Warning($"无法通知所有者 {owner.InstanceId}/{owner.UserId}: {notificationError.Message}");
+                }
             }
-            BotLog.Error($"会话{channel.Id}的消息撤回失败了: {e}");
+            BotLog.Error($"会话{reference.Channel.Id}的视频预览消息撤回失败了: {e}");
         }
     }
     
