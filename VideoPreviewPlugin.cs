@@ -15,7 +15,7 @@ namespace ShiroBot.Plugin.VideoPreviewer;
         Description = "视频预览插件",
         Author = "greepar",
         Category = PluginCategory.Utility,
-        Version = "1.0.0",
+        Version = "1.1.0",
         GithubRepo = "ShirokaProject/Shriobot.Plugin.VideoPreviewer",
         IsPluginSingleFile = true,
         SharedAssemblies = "ShiroBot.Model.QQ")]
