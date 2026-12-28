@@ -12,10 +12,11 @@ using ShiroBot.SDK.Plugin;
 namespace ShiroBot.Plugin.VideoPreviewer;
 
 [BotPlugin(id:"VideoPreviewer",
+        Models = [BotPlatform.QQ],
         Description = "视频预览插件",
         Author = "greepar",
         Category = PluginCategory.Utility,
-        Version = "1.1.0",
+        Version = "1.1.1",
         GithubRepo = "ShirokaProject/Shriobot.Plugin.VideoPreviewer",
         IsPluginSingleFile = true,
         SharedAssemblies = "ShiroBot.Model.QQ")]
